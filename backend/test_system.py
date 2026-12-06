@@ -196,15 +196,35 @@ class RespiraShieldSystemTests(unittest.TestCase):
         self.assertIn('airQuality', first)
 
     def test_14_user_profile_crud(self):
-        """Test GET /user/profile and PUT /user/profile persistence."""
-        res = requests.get(f"{BASE_URL}/user/profile?user_id=user-001", timeout=5)
+        """Test authenticated GET /user/profile and PUT /user/profile persistence."""
+        auth_payload = {
+            'name': 'Integration Test User',
+            'email': 'integration-test@respirashield.local',
+            'password': 'integration-password',
+        }
+        auth_res = requests.post(f"{BASE_URL}/auth/register", json=auth_payload, timeout=5)
+        if auth_res.status_code == 409:
+            auth_res = requests.post(
+                f"{BASE_URL}/auth/login",
+                json={'email': auth_payload['email'], 'password': auth_payload['password']},
+                timeout=5,
+            )
+        self.assertIn(auth_res.status_code, [200, 201])
+        auth_headers = {'Authorization': f"Bearer {auth_res.json()['accessToken']}"}
+
+        res = requests.get(f"{BASE_URL}/user/profile", headers=auth_headers, timeout=5)
         self.assertEqual(res.status_code, 200)
         data = res.json()
-        self.assertEqual(data.get('id'), 'user-001')
+        self.assertEqual(data.get('email'), auth_payload['email'])
 
         # Update profile
         update_payload = {'name': 'Evan Danendra Test', 'outdoor_exposure': 4.5}
-        res_put = requests.put(f"{BASE_URL}/user/profile?user_id=user-001", json=update_payload, timeout=5)
+        res_put = requests.put(
+            f"{BASE_URL}/user/profile",
+            headers=auth_headers,
+            json=update_payload,
+            timeout=5,
+        )
         self.assertEqual(res_put.status_code, 200)
         updated = res_put.json()
         self.assertEqual(updated.get('name'), 'Evan Danendra Test')

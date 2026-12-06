@@ -3,7 +3,7 @@
 import RiskBadge from './RiskBadge';
 import { RISK_LEVELS, AQ_THRESHOLDS, ENV_THRESHOLDS } from '@/lib/config';
 import { SMOKING_LABELS } from '@/lib/mock-data';
-import { RotateCcw, Clock, Info, BarChart2 } from 'lucide-react';
+import { RotateCcw, Clock, Info, BarChart2, Lightbulb, ShieldCheck } from 'lucide-react';
 
 export default function PredictionResult({ result, onReset }) {
   if (!result) return null;
@@ -84,6 +84,19 @@ export default function PredictionResult({ result, onReset }) {
           </span>
           <span className="text-muted">• ID: {result.id}</span>
         </div>
+
+        {(result.confidence !== undefined || result.dataQuality) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
+            <div className="bg-primary/5 border border-primary/20 rounded-lg p-3"><div className="flex items-center gap-2 text-xs font-semibold text-foreground"><ShieldCheck className="w-4 h-4 text-primary" />Confidence model</div><p className="text-xl font-bold text-primary mt-1">{Math.round((result.confidence || 0) * 100)}%</p><p className="text-[11px] text-muted">Probabilitas kelas terpilih, bukan kepastian klinis.</p></div>
+            <div className="bg-surface-secondary border border-border rounded-lg p-3"><p className="text-xs font-semibold text-foreground">Kualitas data</p><p className="text-sm font-semibold mt-1">{result.dataQuality?.sourceLabel || 'Input'} · {result.dataQuality?.score ?? 0}/100</p><p className="text-[11px] text-muted">Kelengkapan {result.dataQuality?.completeness ?? 100}%</p></div>
+          </div>
+        )}
+
+        {result.explanation?.topFactors?.length > 0 && (
+          <div className="bg-surface-secondary/70 border border-border rounded-xl p-4 mb-5"><div className="flex items-center gap-2 mb-3"><Lightbulb className="w-4 h-4 text-primary" /><h4 className="text-xs font-semibold uppercase tracking-wide">Mengapa model memilih hasil ini?</h4></div><div className="space-y-2">{result.explanation.topFactors.map((factor) => <div key={factor.feature} className="flex justify-between gap-3 text-xs"><span className="text-foreground">{factor.label} <span className="text-muted">({factor.value})</span></span><span className={factor.direction === 'menaikkan' ? 'text-risk-high' : 'text-risk-low'}>{factor.direction} · {factor.impact}</span></div>)}</div><p className="text-[11px] text-muted mt-3">{result.explanation.note}</p></div>
+        )}
+
+        {result.recommendations?.length > 0 && <div className="bg-surface-secondary/70 border border-border rounded-xl p-4 mb-5"><h4 className="text-xs font-semibold uppercase tracking-wide mb-3">Rekomendasi personal</h4><div className="grid gap-2">{result.recommendations.map((item) => <div key={item.title} className="rounded-lg bg-surface border border-border p-3"><p className="text-sm font-semibold text-foreground">{item.title}</p><p className="text-xs text-muted mt-1">{item.text}</p></div>)}</div></div>}
 
         {/* Summary grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-border">

@@ -22,6 +22,22 @@ export const ENV_THRESHOLDS = {
   humidity: { min: 30, max: 70, unit: '%', label: 'Kelembapan Udara' },
 };
 
+// Preset lingkungan untuk mode tanpa sensor fisik. Nilai ini hanya untuk simulasi edukatif.
+export const ENVIRONMENT_PRESETS = {
+  clean: {
+    label: 'Udara relatif bersih', description: 'Baseline rendah untuk eksplorasi model',
+    pm25: 8, pm10: 15, so2: 3, no2: 8, co: 0.2, o3: 35, temperature: 26, humidity: 65,
+  },
+  urban: {
+    label: 'Perkotaan', description: 'Paparan lalu lintas perkotaan moderat',
+    pm25: 35, pm10: 60, so2: 10, no2: 35, co: 0.8, o3: 60, temperature: 30, humidity: 70,
+  },
+  polluted: {
+    label: 'Polusi tinggi', description: 'Skenario edukatif untuk uji batas model',
+    pm25: 90, pm10: 160, so2: 35, no2: 90, co: 2, o3: 110, temperature: 32, humidity: 78,
+  },
+};
+
 // ─── Air Quality Status Labels ──────────────────────────────────────────────
 export const AQ_STATUS = {
   good: { label: 'Baik', color: 'green' },
@@ -70,6 +86,7 @@ export const NAV_ITEMS = [
   { href: '/history', label: 'Riwayat', icon: 'History' },
   { href: '/devices', label: 'Perangkat IoT', icon: 'Cpu' },
   { href: '/profile', label: 'Profil', icon: 'User' },
+  { href: '/model-lab', label: 'Laboratorium Model', icon: 'FlaskConical' },
 ];
 
 // ─── ML Models Reference ───────────────────────────────────────────────────

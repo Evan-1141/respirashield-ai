@@ -1,9 +1,9 @@
 ﻿'use client';
 
 import { useState } from 'react';
-import { User, Wind, Loader2, Cpu, CheckCircle2, AlertTriangle } from 'lucide-react';
-import { validateField, VALIDATION_RULES, AQ_THRESHOLDS, ENV_THRESHOLDS } from '@/lib/config';
-import { getAirQuality, getUserProfile } from '@/lib/api';
+import { User, Wind, Loader2, Cpu, CheckCircle2, AlertTriangle, Globe2, FlaskConical } from 'lucide-react';
+import { validateField, VALIDATION_RULES, AQ_THRESHOLDS, ENV_THRESHOLDS, ENVIRONMENT_PRESETS } from '@/lib/config';
+import { getAirQuality, getUserProfile, getPublicAirQuality } from '@/lib/api';
 
 const INITIAL_FORM = {
   age: '',
@@ -18,6 +18,8 @@ const INITIAL_FORM = {
   o3: '',
   temperature: '',
   humidity: '',
+  dataSource: 'manual',
+  locationLabel: '',
 };
 
 export default function PredictionForm({ onSubmit, isLoading }) {
@@ -25,6 +27,35 @@ export default function PredictionForm({ onSubmit, isLoading }) {
   const [errors, setErrors] = useState({});
   const [syncing, setSyncing] = useState(false);
   const [syncNotice, setSyncNotice] = useState(null);
+
+  function applyPreset(name) {
+    const preset = ENVIRONMENT_PRESETS[name];
+    if (!preset) return;
+    setForm((prev) => ({ ...prev, ...preset, dataSource: 'simulation' }));
+    setSyncNotice({ type: 'success', message: `${preset.label} dipakai sebagai skenario simulasi edukatif.` });
+  }
+
+  async function loadPublicData() {
+    setSyncing(true);
+    setSyncNotice(null);
+    try {
+      const position = await new Promise((resolve, reject) => {
+        if (!navigator.geolocation) reject(new Error('Geolokasi tidak tersedia di browser.'));
+        else navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 8000 });
+      });
+      const { latitude, longitude } = position.coords;
+      const data = await getPublicAirQuality(latitude, longitude);
+      const fields = ['pm25', 'pm10', 'so2', 'no2', 'co', 'o3', 'temperature', 'humidity'];
+      const updated = { ...form, dataSource: 'public', locationLabel: data.location || `${latitude.toFixed(3)}, ${longitude.toFixed(3)}` };
+      fields.forEach((field) => { if (typeof data[field] === 'number') updated[field] = data[field]; });
+      setForm(updated);
+      setSyncNotice({ type: 'success', message: 'Data kualitas udara publik dimuat. Ini bukan pembacaan sensor fisik.' });
+    } catch (error) {
+      setSyncNotice({ type: 'warning', message: error.message || 'Data publik tidak tersedia. Gunakan preset simulasi.' });
+    } finally {
+      setSyncing(false);
+    }
+  }
 
   function handleChange(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -122,6 +153,8 @@ export default function PredictionForm({ onSubmit, isLoading }) {
       o3: Number(form.o3),
       temperature: Number(form.temperature),
       humidity: Number(form.humidity),
+      dataSource: form.dataSource,
+      locationLabel: form.locationLabel,
     };
 
     onSubmit(parsed);
@@ -198,6 +231,27 @@ export default function PredictionForm({ onSubmit, isLoading }) {
           {syncing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Cpu className="w-3.5 h-3.5" />}
           Isi Otomatis dari Sensor & Profil
         </button>
+      </div>
+
+      {/* Sensorless modes */}
+      <div className="bg-surface border border-primary/20 rounded-xl p-5 mb-4">
+        <div className="flex items-start gap-3 mb-3">
+          <FlaskConical className="w-5 h-5 text-primary mt-0.5" />
+          <div>
+            <h3 className="text-base font-semibold text-foreground">Mode tanpa sensor fisik</h3>
+            <p className="text-xs text-muted mt-1">Gunakan input manual, preset simulasi, atau data kualitas udara publik untuk mencoba model AI.</p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2 mb-3">
+          <button type="button" onClick={() => handleChange('dataSource', 'manual')} className={`px-3 py-2 rounded-lg text-xs font-semibold border ${form.dataSource === 'manual' ? 'bg-primary text-primary-foreground border-primary' : 'border-border text-muted'}`}>Manual</button>
+          {Object.entries(ENVIRONMENT_PRESETS).map(([key, preset]) => (
+            <button key={key} type="button" onClick={() => applyPreset(key)} className={`px-3 py-2 rounded-lg text-xs font-semibold border ${form.dataSource === 'simulation' && form.pm25 === preset.pm25 ? 'bg-primary/10 text-primary border-primary/30' : 'border-border text-muted'}`}>
+              {preset.label}
+            </button>
+          ))}
+          <button type="button" onClick={loadPublicData} disabled={syncing} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-border text-muted hover:text-foreground disabled:opacity-50"><Globe2 className="w-3.5 h-3.5" />Data publik</button>
+        </div>
+        {form.dataSource !== 'manual' && <p className="text-[11px] text-muted">Sumber aktif: {form.dataSource === 'simulation' ? 'Simulasi' : 'Data publik'}{form.locationLabel ? ` · ${form.locationLabel}` : ''}</p>}
       </div>
 
       {syncNotice && (

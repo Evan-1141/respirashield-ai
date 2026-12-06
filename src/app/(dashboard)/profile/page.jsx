@@ -6,8 +6,10 @@ import LoadingSpinner from '@/components/ui/LoadingSpinner';
 import { getUserProfile, updateUserProfile } from '@/lib/api';
 import { User, Save, X, Pencil, Loader2 } from 'lucide-react';
 import { SMOKING_LABELS } from '@/lib/mock-data';
+import { useAuth } from '@/components/auth/AuthProvider';
 
 export default function ProfilePage() {
+  const { setUser } = useAuth();
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
@@ -55,6 +57,7 @@ export default function ProfilePage() {
         outdoorExposure: Number(form.outdoorExposure),
       });
       setProfile(updated);
+      setUser(updated);
       setEditing(false);
     } catch (err) {
       console.error('Failed to save profile:', err);

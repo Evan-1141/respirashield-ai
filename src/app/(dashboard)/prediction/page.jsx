@@ -4,12 +4,15 @@ import { useState } from 'react';
 import Header from '@/components/layout/Header';
 import PredictionForm from '@/components/prediction/PredictionForm';
 import PredictionResult from '@/components/prediction/PredictionResult';
+import WhatIfSimulator from '@/components/prediction/WhatIfSimulator';
+import RiskForecast from '@/components/prediction/RiskForecast';
 import { predictRisk } from '@/lib/api';
 
 export default function PredictionPage() {
   const [result, setResult] = useState(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
+  const [lastInput, setLastInput] = useState(null);
 
   async function handleSubmit(formData) {
     setIsLoading(true);
@@ -18,6 +21,7 @@ export default function PredictionPage() {
     try {
       const prediction = await predictRisk(formData);
       setResult(prediction);
+      setLastInput(formData);
     } catch (err) {
       setError(err.message || 'Terjadi kesalahan tidak terduga.');
     } finally {
@@ -27,6 +31,7 @@ export default function PredictionPage() {
 
   function handleReset() {
     setResult(null);
+    setLastInput(null);
   }
 
   return (
@@ -45,7 +50,11 @@ export default function PredictionPage() {
       {!result ? (
         <PredictionForm onSubmit={handleSubmit} isLoading={isLoading} />
       ) : (
-        <PredictionResult result={result} onReset={handleReset} />
+        <>
+          <PredictionResult result={result} onReset={handleReset} />
+          <WhatIfSimulator formData={lastInput} />
+          <RiskForecast formData={lastInput} />
+        </>
       )}
     </div>
   );

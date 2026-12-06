@@ -1,5 +1,6 @@
 ﻿import os
 import json
+import uuid
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
@@ -96,6 +97,28 @@ class UserProfile(Base):
     outdoor_exposure = Column(Float, default=2.0)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class AuthAccount(Base):
+    """Local application account linked one-to-one with a health profile."""
+    __tablename__ = 'auth_accounts'
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    email = Column(String(255), unique=True, index=True, nullable=False)
+    password_hash = Column(String(512), nullable=False)
+    profile_id = Column(String(64), ForeignKey('user_profiles.id'), unique=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+
+class AuthSession(Base):
+    """Revocable, server-side session. Only a hash of the bearer token is stored."""
+    __tablename__ = 'auth_sessions'
+
+    id = Column(String(64), primary_key=True, default=lambda: str(uuid.uuid4()))
+    token_hash = Column(String(128), unique=True, index=True, nullable=False)
+    account_id = Column(String(64), ForeignKey('auth_accounts.id'), index=True, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
 
 class PredictionRecord(Base):

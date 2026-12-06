@@ -76,7 +76,30 @@ CREATE TABLE IF NOT EXISTS user_profiles (
 );
 
 -- ----------------------------------------------------------------------------
--- 4. TABLE: predictions
+-- 4. TABLES: auth_accounts and auth_sessions
+-- Local email/password accounts and revocable bearer sessions used by the API
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS auth_accounts (
+    id VARCHAR(64) PRIMARY KEY,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(512) NOT NULL,
+    profile_id VARCHAR(64) UNIQUE NOT NULL REFERENCES user_profiles(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS auth_sessions (
+    id VARCHAR(64) PRIMARY KEY,
+    token_hash VARCHAR(128) UNIQUE NOT NULL,
+    account_id VARCHAR(64) NOT NULL REFERENCES auth_accounts(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_account_id ON auth_sessions(account_id);
+CREATE INDEX IF NOT EXISTS idx_auth_sessions_expires_at ON auth_sessions(expires_at);
+
+-- ----------------------------------------------------------------------------
+-- 5. TABLE: predictions
 -- Historical machine learning risk classifications
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS predictions (
@@ -97,12 +120,14 @@ CREATE INDEX IF NOT EXISTS idx_predictions_created_at ON predictions(created_at 
 CREATE INDEX IF NOT EXISTS idx_predictions_risk_class ON predictions(risk_class);
 
 -- ----------------------------------------------------------------------------
--- 5. ROW LEVEL SECURITY (RLS) POLICIES FOR SUPABASE
+-- 6. ROW LEVEL SECURITY (RLS) POLICIES FOR SUPABASE
 -- ----------------------------------------------------------------------------
 ALTER TABLE devices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sensor_readings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE predictions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE auth_sessions ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "Public read devices" ON devices FOR SELECT USING (true);
 CREATE POLICY "Public read sensor_readings" ON sensor_readings FOR SELECT USING (true);
@@ -113,9 +138,11 @@ CREATE POLICY "Service insert sensor_readings" ON sensor_readings FOR INSERT WIT
 CREATE POLICY "Service update devices" ON devices FOR ALL USING (true);
 CREATE POLICY "Service manage predictions" ON predictions FOR ALL USING (true);
 CREATE POLICY "Service manage user_profiles" ON user_profiles FOR ALL USING (true);
+CREATE POLICY "Service manage auth_accounts" ON auth_accounts FOR ALL USING (true);
+CREATE POLICY "Service manage auth_sessions" ON auth_sessions FOR ALL USING (true);
 
 -- ----------------------------------------------------------------------------
--- 6. DEFAULT INITIAL SEED DATA
+-- 7. DEFAULT INITIAL SEED DATA
 -- Perangkat terdaftar dengan status OFFLINE (belum terhubung sampai ESP32 fisik mengirim data)
 -- ----------------------------------------------------------------------------
 INSERT INTO devices (device_id, name, device_code, location, status, last_seen, last_heartbeat, last_simulation_seen, ip_address, mac_address, firmware_version, wifi_ssid, signal_strength, uptime)

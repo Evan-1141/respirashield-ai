@@ -17,8 +17,12 @@ import {
   WifiOff,
   ChevronLeft,
   ChevronRight,
+  LogOut,
+  FlaskConical,
 } from 'lucide-react';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/components/auth/AuthProvider';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -27,12 +31,20 @@ const NAV_ITEMS = [
   { href: '/history', label: 'Riwayat', icon: History },
   { href: '/devices', label: 'Perangkat IoT', icon: Cpu },
   { href: '/profile', label: 'Profil', icon: User },
+  { href: '/model-lab', label: 'Laboratorium Model', icon: FlaskConical },
 ];
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const { user, logout } = useAuth();
   const [collapsed, setCollapsed] = useState(false);
+
+  async function handleLogout() {
+    await logout();
+    router.replace('/login');
+  }
 
   return (
     <aside
@@ -116,6 +128,17 @@ export default function Sidebar() {
             <span>{theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}</span>
           )}
         </button>
+        <button
+          onClick={handleLogout}
+          className={`flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm text-sidebar-text hover:bg-sidebar-hover hover:text-foreground transition-colors w-full ${
+            collapsed ? 'justify-center' : ''
+          }`}
+          aria-label="Keluar dari akun"
+          title={collapsed ? 'Keluar' : undefined}
+        >
+          <LogOut className="w-5 h-5 flex-shrink-0" />
+          {!collapsed && <span>Keluar</span>}
+        </button>
 
         {/* Collapse Toggle */}
         <button
@@ -145,9 +168,9 @@ export default function Sidebar() {
             </div>
             <div className="overflow-hidden">
               <p className="text-sm font-medium text-foreground truncate">
-                Evan Danendra
+                {user?.name}
               </p>
-              <p className="text-xs text-muted truncate">Pengguna</p>
+              <p className="text-xs text-muted truncate">{user?.email}</p>
             </div>
           </div>
         </div>

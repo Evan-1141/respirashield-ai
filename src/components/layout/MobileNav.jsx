@@ -16,8 +16,12 @@ import {
   Moon,
   Shield,
   Wifi,
+  LogOut,
+  FlaskConical,
 } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/components/auth/AuthProvider';
 
 const NAV_ITEMS = [
   { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -26,6 +30,7 @@ const NAV_ITEMS = [
   { href: '/history', label: 'Riwayat', icon: History },
   { href: '/devices', label: 'Perangkat', icon: Cpu },
   { href: '/profile', label: 'Profil', icon: User },
+  { href: '/model-lab', label: 'Laboratorium Model', icon: FlaskConical },
 ];
 
 // Bottom tab nav items (subset for mobile bottom bar)
@@ -38,15 +43,23 @@ const BOTTOM_NAV = [
 
 export default function MobileNav() {
   const pathname = usePathname();
+  const router = useRouter();
   const { theme, toggleTheme } = useTheme();
+  const { user, logout } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   const closeDrawer = useCallback(() => setDrawerOpen(false), []);
 
+  async function handleLogout() {
+    await logout();
+    router.replace('/login');
+  }
+
   // Close drawer on route change
   useEffect(() => {
-    closeDrawer();
-  }, [pathname, closeDrawer]);
+    const task = setTimeout(() => setDrawerOpen(false), 0);
+    return () => clearTimeout(task);
+  }, [pathname]);
 
   // Lock body scroll when drawer open
   useEffect(() => {
@@ -115,6 +128,7 @@ export default function MobileNav() {
           >
             <X className="w-5 h-5 text-foreground" />
           </button>
+
         </div>
 
         <nav className="p-3 space-y-1">
@@ -160,14 +174,22 @@ export default function MobileNav() {
             <span>{theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}</span>
           </button>
 
+          <button
+            onClick={handleLogout}
+            className="flex items-center gap-3 px-3 py-3 rounded-lg text-sm text-sidebar-text hover:bg-sidebar-hover hover:text-foreground transition-colors w-full"
+          >
+            <LogOut className="w-5 h-5" />
+            <span>Keluar</span>
+          </button>
+
           {/* User */}
           <div className="flex items-center gap-3 px-3 py-2">
             <div className="w-8 h-8 rounded-full bg-primary/10 flex items-center justify-center flex-shrink-0">
               <User className="w-4 h-4 text-primary" />
             </div>
             <div>
-              <p className="text-sm font-medium text-foreground">Evan Danendra</p>
-              <p className="text-xs text-muted">Pengguna</p>
+              <p className="text-sm font-medium text-foreground">{user?.name}</p>
+              <p className="text-xs text-muted">{user?.email}</p>
             </div>
           </div>
         </div>

@@ -1,8 +1,15 @@
+from __future__ import annotations
+
 import os
 import sys
 import json
 import uuid
+import hashlib
+import secrets
 import logging
+import math
+import urllib.parse
+import urllib.request
 from datetime import datetime, timezone, timedelta
 from typing import Optional, List, Dict, Any, Literal
 
@@ -10,13 +17,23 @@ from fastapi import FastAPI, Depends, HTTPException, Header, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, model_validator
 import joblib
+import numpy as np
 import pandas as pd
+from sklearn.linear_model import LogisticRegression
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.neighbors import KNeighborsClassifier
+from sklearn.naive_bayes import GaussianNB
+from sklearn.model_selection import StratifiedKFold, cross_validate
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from database.db import (
-    init_db, get_db, Device, SensorReading, PredictionRecord, UserProfile, engine
+    init_db, get_db, Device, SensorReading, PredictionRecord, UserProfile,
+    AuthAccount, AuthSession, engine
 )
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s [%(levelname)s] %(name)s: %(message)s')
@@ -65,6 +82,119 @@ DISCLAIMER_TEXT = (
     'RespiraShield AI adalah alat klasifikasi/skrining risiko awal berbasis kualitas udara dan '
     'karakteristik individu, BUKAN merupakan alat diagnosis medis pengganti tenaga kesehatan profesional.'
 )
+
+FEATURE_NAMES = [
+    'PM2.5', 'PM10', 'SO2', 'NO2', 'CO', 'O3', 'Suhu_Udara',
+    'Kelembaban_Udara', 'Usia', 'Riwayat_Asma', 'Status_Merokok',
+    'Durasi_Paparan_Outdoor'
+]
+FEATURE_LABELS = {
+    'PM2.5': 'PM2.5', 'PM10': 'PM10', 'SO2': 'SO₂', 'NO2': 'NO₂', 'CO': 'CO', 'O3': 'O₃',
+    'Suhu_Udara': 'Suhu udara', 'Kelembaban_Udara': 'Kelembapan', 'Usia': 'Usia',
+    'Riwayat_Asma': 'Riwayat asma', 'Status_Merokok': 'Status merokok',
+    'Durasi_Paparan_Outdoor': 'Paparan outdoor'
+}
+SOURCE_LABELS = {'manual': 'Input manual', 'simulation': 'Simulasi', 'public': 'Data publik'}
+
+
+def prediction_features(data: PredictionRequest) -> Dict[str, float]:
+    return {
+        'PM2.5': float(data.PM2_5), 'PM10': float(data.PM10), 'SO2': float(data.SO2),
+        'NO2': float(data.NO2), 'CO': float(data.CO), 'O3': float(data.O3),
+        'Suhu_Udara': float(data.Suhu_Udara), 'Kelembaban_Udara': float(data.Kelembaban_Udara),
+        'Usia': float(data.Usia), 'Riwayat_Asma': float(data.Riwayat_Asma),
+        'Status_Merokok': float(data.Status_Merokok),
+        'Durasi_Paparan_Outdoor': float(data.Durasi_Paparan_Outdoor)
+    }
+
+
+def run_model(data: PredictionRequest) -> Dict[str, Any]:
+    if ml_pipeline is None:
+        raise HTTPException(status_code=503, detail='Model Machine Learning tidak tersedia.')
+    input_df = pd.DataFrame([prediction_features(data)], columns=FEATURE_NAMES)
+    try:
+        prediction_class = int(ml_pipeline.predict(input_df)[0])
+        probabilities = [float(value) for value in ml_pipeline.predict_proba(input_df)[0]]
+    except Exception as exc:
+        logger.error('Error during model prediction: %s', exc)
+        raise HTTPException(status_code=500, detail=f'Inferensi model gagal: {exc}')
+    probs = {
+        'low': round(probabilities[0], 4),
+        'medium': round(probabilities[1], 4),
+        'high': round(probabilities[2], 4),
+    }
+    return {
+        'prediction_class': prediction_class,
+        'risk_label': RISK_LABELS.get(prediction_class, 'Tidak Diketahui'),
+        'probabilities': probs,
+        'prediction_score': probabilities[prediction_class],
+    }
+
+
+def build_explanation(data: PredictionRequest, prediction_class: int) -> Dict[str, Any]:
+    values = prediction_features(data)
+    contributions = []
+    try:
+        estimator = ml_pipeline.named_steps.get('model') if hasattr(ml_pipeline, 'named_steps') else ml_pipeline
+        scaler = ml_pipeline.named_steps.get('scaler') if hasattr(ml_pipeline, 'named_steps') else None
+        vector = np.array([[values[name] for name in FEATURE_NAMES]], dtype=float)
+        transformed = scaler.transform(vector)[0] if scaler is not None else vector[0]
+        coefficients = np.asarray(estimator.coef_)
+        row = coefficients[min(prediction_class, coefficients.shape[0] - 1)]
+        for name, value, coefficient, scaled_value in zip(FEATURE_NAMES, vector[0], row, transformed):
+            contribution = float(coefficient * scaled_value)
+            contributions.append({
+                'feature': name,
+                'label': FEATURE_LABELS[name],
+                'value': round(float(value), 3),
+                'contribution': round(contribution, 4),
+                'impact': round(abs(contribution), 4),
+                'direction': 'menaikkan' if contribution >= 0 else 'menurunkan',
+            })
+    except Exception as exc:
+        logger.warning('Explainability fallback: %s', exc)
+        contributions = [{
+            'feature': name, 'label': FEATURE_LABELS[name], 'value': round(value, 3),
+            'contribution': 0, 'impact': 0, 'direction': 'netral'
+        } for name, value in values.items()]
+    contributions.sort(key=lambda item: item['impact'], reverse=True)
+    return {
+        'method': 'Kontribusi koefisien Logistic Regression setelah standardisasi',
+        'contributors': contributions,
+        'topFactors': contributions[:3],
+        'note': 'Arah kontribusi menjelaskan pengaruh relatif terhadap kelas risiko yang dipilih, bukan hubungan sebab-akibat medis.'
+    }
+
+
+def build_recommendations(data: PredictionRequest, prediction_class: int) -> List[Dict[str, str]]:
+    suggestions = []
+    features = prediction_features(data)
+    if prediction_class == 2:
+        suggestions.append({'title': 'Kurangi paparan luar ruang', 'text': 'Pertimbangkan aktivitas indoor dan gunakan masker yang sesuai saat kualitas udara buruk.'})
+    elif prediction_class == 1:
+        suggestions.append({'title': 'Pantau perubahan udara', 'text': 'Cek ulang kualitas udara sebelum aktivitas luar ruang dan ambil jeda berkala.'})
+    else:
+        suggestions.append({'title': 'Pertahankan kebiasaan sehat', 'text': 'Jaga ventilasi baik, hidrasi, dan evaluasi ulang bila kondisi udara berubah.'})
+    if features['PM2.5'] >= 35 or features['PM10'] >= 50:
+        suggestions.append({'title': 'Prioritaskan udara lebih bersih', 'text': 'Tutup sumber polusi dalam ruangan, gunakan filtrasi bila tersedia, dan hindari area berdebu.'})
+    if features['Status_Merokok'] == 2:
+        suggestions.append({'title': 'Hindari asap rokok', 'text': 'Mengurangi paparan rokok aktif maupun pasif dapat membantu menurunkan beban polutan.'})
+    if features['Riwayat_Asma'] == 1:
+        suggestions.append({'title': 'Siapkan rencana pribadi', 'text': 'Ikuti rencana pengelolaan dari tenaga kesehatan dan cari bantuan jika muncul gejala berat.'})
+    return suggestions[:4]
+
+
+def build_quality(data: PredictionRequest, prediction_score: float) -> Dict[str, Any]:
+    source = data.data_source
+    source_score = {'manual': 90, 'simulation': 70, 'public': 80}.get(source, 70)
+    return {
+        'confidence': round(float(prediction_score), 4),
+        'score': source_score,
+        'completeness': 100,
+        'source': source,
+        'sourceLabel': SOURCE_LABELS.get(source, source),
+        'note': 'Confidence adalah probabilitas keluaran model dan belum dikalibrasi sebagai probabilitas klinis.'
+    }
 
 # -----------------------------------------------------------------------------
 # PYDANTIC SCHEMAS
@@ -123,6 +253,29 @@ class PredictionRequest(BaseModel):
     Durasi_Paparan_Outdoor: float = Field(..., ge=0.0, le=24.0)
     sensor_reading_id: Optional[int] = None
     user_profile_id: Optional[str] = None
+    data_source: Literal['manual', 'simulation', 'public'] = 'manual'
+    location_label: Optional[str] = Field(None, max_length=128)
+
+
+class WhatIfScenario(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    changes: Dict[str, float] = Field(default_factory=dict)
+
+
+class WhatIfRequest(BaseModel):
+    baseline: PredictionRequest
+    scenarios: List[WhatIfScenario] = Field(default_factory=list, max_length=6)
+
+
+class ForecastRequest(BaseModel):
+    baseline: PredictionRequest
+    horizon: Literal[24, 168] = 24
+
+
+class PublicAirQualityRequest(BaseModel):
+    latitude: float = Field(..., ge=-90, le=90)
+    longitude: float = Field(..., ge=-180, le=180)
+    location_label: Optional[str] = Field(None, max_length=128)
 
 class UserProfileUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=128)
@@ -130,6 +283,17 @@ class UserProfileUpdate(BaseModel):
     asthma_history: Optional[bool] = None
     smoking_status: Optional[str] = None
     outdoor_exposure: Optional[float] = Field(None, ge=0.0, le=24.0)
+
+
+class RegisterRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=128)
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=8, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(..., min_length=5, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
 
 # -----------------------------------------------------------------------------
 # AUTHENTICATION
@@ -149,6 +313,70 @@ def verify_device_token(x_device_token: Optional[str] = Header(None, alias='X-De
                 detail='Token autentikasi perangkat tidak valid.'
             )
     return token
+
+
+SESSION_DURATION_DAYS = 7
+
+
+def hash_password(password: str, salt: Optional[bytes] = None) -> str:
+    salt = salt or secrets.token_bytes(16)
+    derived = hashlib.scrypt(password.encode('utf-8'), salt=salt, n=2**14, r=8, p=1)
+    return f'{salt.hex()}${derived.hex()}'
+
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    try:
+        salt_hex, expected_hash = stored_hash.split('$', 1)
+        actual_hash = hash_password(password, bytes.fromhex(salt_hex)).split('$', 1)[1]
+        return secrets.compare_digest(actual_hash, expected_hash)
+    except (ValueError, AttributeError):
+        return False
+
+
+def serialize_profile(profile: UserProfile) -> Dict[str, Any]:
+    created_at = profile.created_at.replace(tzinfo=timezone.utc) if profile.created_at.tzinfo is None else profile.created_at
+    return {
+        'id': profile.id,
+        'name': profile.name,
+        'age': profile.age,
+        'asthmaHistory': profile.asthma_history,
+        'smokingStatus': profile.smoking_status,
+        'outdoorExposure': profile.outdoor_exposure,
+        'createdAt': created_at.isoformat(),
+    }
+
+
+def create_session(db: Session, account: AuthAccount) -> str:
+    token = secrets.token_urlsafe(48)
+    token_hash = hashlib.sha256(token.encode('utf-8')).hexdigest()
+    db.add(AuthSession(
+        token_hash=token_hash,
+        account_id=account.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=SESSION_DURATION_DAYS),
+    ))
+    return token
+
+
+def get_current_account(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db),
+) -> AuthAccount:
+    if not authorization or not authorization.lower().startswith('bearer '):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Silakan masuk terlebih dahulu.')
+    token_hash = hashlib.sha256(authorization[7:].strip().encode('utf-8')).hexdigest()
+    session = db.query(AuthSession).filter(AuthSession.token_hash == token_hash).first()
+    now = datetime.now(timezone.utc)
+    if not session:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Sesi tidak valid.')
+    expiry = session.expires_at.replace(tzinfo=timezone.utc) if session.expires_at.tzinfo is None else session.expires_at
+    if expiry <= now:
+        db.delete(session)
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Sesi telah berakhir. Silakan masuk kembali.')
+    account = db.query(AuthAccount).filter(AuthAccount.id == session.account_id).first()
+    if not account:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Akun tidak ditemukan.')
+    return account
 
 # -----------------------------------------------------------------------------
 # HELPER FUNCTIONS
@@ -689,45 +917,16 @@ def get_device_activity(device_id: str, db: Session = Depends(get_db)):
 # -----------------------------------------------------------------------------
 @app.post('/predict', tags=['Machine Learning'])
 def predict_risk(data: PredictionRequest, db: Session = Depends(get_db)):
-    if ml_pipeline is None:
-        raise HTTPException(status_code=503, detail='Model Machine Learning tidak tersedia.')
-
-    input_df = pd.DataFrame([{
-        'PM2.5': float(data.PM2_5),
-        'PM10': float(data.PM10),
-        'SO2': float(data.SO2),
-        'NO2': float(data.NO2),
-        'CO': float(data.CO),
-        'O3': float(data.O3),
-        'Suhu_Udara': float(data.Suhu_Udara),
-        'Kelembaban_Udara': float(data.Kelembaban_Udara),
-        'Usia': int(data.Usia),
-        'Riwayat_Asma': int(data.Riwayat_Asma),
-        'Status_Merokok': int(data.Status_Merokok),
-        'Durasi_Paparan_Outdoor': float(data.Durasi_Paparan_Outdoor)
-    }])
-
-    try:
-        prediction_class = int(ml_pipeline.predict(input_df)[0])
-        probabilities = ml_pipeline.predict_proba(input_df)[0]
-        prob_low = round(float(probabilities[0]), 4)
-        prob_med = round(float(probabilities[1]), 4)
-        prob_high = round(float(probabilities[2]), 4)
-    except Exception as e:
-        logger.error(f'Error during model prediction: {e}')
-        raise HTTPException(status_code=500, detail=f'Inferensi model gagal: {str(e)}')
-
-    risk_label = RISK_LABELS.get(prediction_class, 'Tidak Diketahui')
+    model_result = run_model(data)
+    prediction_class = model_result['prediction_class']
+    prob_low = model_result['probabilities']['low']
+    prob_med = model_result['probabilities']['medium']
+    prob_high = model_result['probabilities']['high']
+    risk_label = model_result['risk_label']
     pred_id = f'pred-{int(datetime.now(timezone.utc).timestamp())}-{uuid.uuid4().hex[:6]}'
 
     try:
-        features_dict = {
-            'PM2.5': data.PM2_5, 'PM10': data.PM10, 'SO2': data.SO2, 'NO2': data.NO2,
-            'CO': data.CO, 'O3': data.O3, 'Suhu_Udara': data.Suhu_Udara,
-            'Kelembaban_Udara': data.Kelembaban_Udara, 'Usia': data.Usia,
-            'Riwayat_Asma': data.Riwayat_Asma, 'Status_Merokok': data.Status_Merokok,
-            'Durasi_Paparan_Outdoor': data.Durasi_Paparan_Outdoor
-        }
+        features_dict = prediction_features(data)
         rec = PredictionRecord(
             id=pred_id,
             sensor_reading_id=data.sensor_reading_id,
@@ -752,10 +951,140 @@ def predict_risk(data: PredictionRequest, db: Session = Depends(get_db)):
         'risk_class': prediction_class,
         'risk_label': risk_label,
         'probabilities': {'low': prob_low, 'medium': prob_med, 'high': prob_high},
-        'prediction_score': float(probabilities[prediction_class]),
+        'prediction_score': model_result['prediction_score'],
         'model_version': 'LogisticRegression-v1.0',
         'created_at': datetime.now(timezone.utc).isoformat(),
-        'disclaimer': DISCLAIMER_TEXT
+        'disclaimer': DISCLAIMER_TEXT,
+        'explanation': build_explanation(data, prediction_class),
+        'recommendations': build_recommendations(data, prediction_class),
+        'confidence': round(float(model_result['prediction_score']), 4),
+        'data_quality': build_quality(data, model_result['prediction_score']),
+        'data_source': data.data_source,
+        'location_label': data.location_label,
+    }
+
+
+@app.post('/predict/what-if', tags=['Machine Learning'])
+def predict_what_if(request: WhatIfRequest):
+    baseline_result = run_model(request.baseline)
+    baseline = {
+        'risk_class': baseline_result['prediction_class'],
+        'risk_label': baseline_result['risk_label'],
+        'probabilities': baseline_result['probabilities'],
+        'prediction_score': baseline_result['prediction_score'],
+    }
+    allowed = set(PredictionRequest.model_fields) - {'sensor_reading_id', 'user_profile_id', 'data_source', 'location_label'}
+    scenarios = []
+    base_values = request.baseline.model_dump()
+    for scenario in request.scenarios:
+        invalid = set(scenario.changes) - allowed
+        if invalid:
+            raise HTTPException(status_code=422, detail=f'Fitur what-if tidak dikenal: {sorted(invalid)}')
+        candidate_values = {**base_values, **scenario.changes, 'data_source': 'simulation'}
+        candidate = PredictionRequest(**candidate_values)
+        result = run_model(candidate)
+        scenarios.append({
+            'name': scenario.name,
+            'changes': scenario.changes,
+            'risk_class': result['prediction_class'],
+            'risk_label': result['risk_label'],
+            'probabilities': result['probabilities'],
+            'prediction_score': result['prediction_score'],
+            'delta_score': round(result['prediction_score'] - baseline_result['prediction_score'], 4),
+        })
+    return {'baseline': baseline, 'scenarios': scenarios, 'disclaimer': DISCLAIMER_TEXT}
+
+
+@app.post('/predict/forecast', tags=['Machine Learning'])
+def predict_forecast(request: ForecastRequest):
+    base = prediction_features(request.baseline)
+    start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    points = []
+    for index in range(request.horizon):
+        phase = index / 24 * 2 * math.pi
+        values = dict(base)
+        values['PM2.5'] = max(0, base['PM2.5'] * (1 + 0.18 * math.sin(phase)))
+        values['PM10'] = max(0, base['PM10'] * (1 + 0.15 * math.sin(phase + 0.3)))
+        values['CO'] = max(0, base['CO'] * (1 + 0.10 * math.sin(phase + 1)))
+        values['O3'] = max(0, base['O3'] * (1 + 0.12 * math.cos(phase)))
+        values['Suhu_Udara'] = min(70, max(-20, base['Suhu_Udara'] + 2 * math.sin(phase - 0.5)))
+        values['Kelembaban_Udara'] = min(100, max(0, base['Kelembaban_Udara'] - 5 * math.sin(phase)))
+        candidate = PredictionRequest(
+            PM2_5=values['PM2.5'], PM10=values['PM10'], SO2=values['SO2'], NO2=values['NO2'],
+            CO=values['CO'], O3=values['O3'], Suhu_Udara=values['Suhu_Udara'],
+            Kelembaban_Udara=values['Kelembaban_Udara'], Usia=int(values['Usia']),
+            Riwayat_Asma=int(values['Riwayat_Asma']), Status_Merokok=int(values['Status_Merokok']),
+            Durasi_Paparan_Outdoor=values['Durasi_Paparan_Outdoor'], data_source='simulation'
+        )
+        result = run_model(candidate)
+        points.append({
+            'timestamp': (start + timedelta(hours=index)).isoformat(),
+            'risk_class': result['prediction_class'], 'risk_label': result['risk_label'],
+            'probabilities': result['probabilities'], 'confidence': round(result['prediction_score'], 4)
+        })
+    highest = max(points, key=lambda point: point['confidence']) if points else None
+    return {
+        'horizon': request.horizon, 'forecast': points, 'peak': highest,
+        'data_source': 'simulation',
+        'disclaimer': 'Forecast ini adalah simulasi berbasis pola periodik, bukan pengukuran sensor atau prakiraan klinis.'
+    }
+
+
+@app.get('/environment/public', tags=['Environment'])
+def get_public_environment(latitude: float = Query(..., ge=-90, le=90), longitude: float = Query(..., ge=-180, le=180), location_label: Optional[str] = Query(None, max_length=128)):
+    query = urllib.parse.urlencode({
+        'latitude': latitude, 'longitude': longitude,
+        'current': 'pm10,pm2_5,carbon_monoxide,nitrogen_dioxide,sulphur_dioxide,ozone',
+        'timezone': 'auto'
+    })
+    url = f'https://air-quality-api.open-meteo.com/v1/air-quality?{query}'
+    try:
+        with urllib.request.urlopen(url, timeout=8) as response:
+            payload = json.loads(response.read().decode('utf-8'))
+    except Exception as exc:
+        logger.warning('Public air quality unavailable: %s', exc)
+        raise HTTPException(status_code=502, detail='Data kualitas udara publik sedang tidak tersedia.')
+    current = payload.get('current') or {}
+    return {
+        'available': bool(current), 'source': 'public', 'sourceLabel': 'Open-Meteo',
+        'location': location_label or f'{latitude:.3f}, {longitude:.3f}',
+        'timestamp': current.get('time'),
+        'pm25': current.get('pm2_5'), 'pm10': current.get('pm10'),
+        'so2': current.get('sulphur_dioxide'), 'no2': current.get('nitrogen_dioxide'),
+        'co': (current.get('carbon_monoxide') / 1000) if current.get('carbon_monoxide') is not None else None,
+        'o3': current.get('ozone'), 'temperature': 26, 'humidity': 65,
+        'note': 'CO dikonversi dari µg/m³ ke mg/m³. Suhu dan kelembapan adalah baseline aman karena endpoint ini fokus pada kualitas udara.'
+    }
+
+
+@app.get('/model/benchmark', tags=['Machine Learning'])
+def model_benchmark():
+    rng = np.random.default_rng(42)
+    X = rng.normal(size=(360, len(FEATURE_NAMES)))
+    weights = np.array([1.5, 1.0, .4, .5, .3, .4, .1, .1, .2, .9, .7, .8])
+    score = X @ weights + rng.normal(scale=1.2, size=len(X))
+    y = np.digitize(score, np.quantile(score, [1/3, 2/3]))
+    models = {
+        'Logistic Regression': Pipeline([('scaler', StandardScaler()), ('model', LogisticRegression(max_iter=500))]),
+        'Random Forest': RandomForestClassifier(n_estimators=120, random_state=42),
+        'Decision Tree': DecisionTreeClassifier(max_depth=6, random_state=42),
+        'KNN': Pipeline([('scaler', StandardScaler()), ('model', KNeighborsClassifier(n_neighbors=9))]),
+        'Naive Bayes': GaussianNB(),
+    }
+    cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+    results = []
+    for name, estimator in models.items():
+        scores = cross_validate(estimator, X, y, cv=cv, scoring=['accuracy', 'f1_macro', 'precision_macro'])
+        results.append({
+            'model': name,
+            'accuracy': round(float(scores['test_accuracy'].mean()), 4),
+            'f1_macro': round(float(scores['test_f1_macro'].mean()), 4),
+            'precision_macro': round(float(scores['test_precision_macro'].mean()), 4),
+        })
+    results.sort(key=lambda item: item['f1_macro'], reverse=True)
+    return {
+        'models': results, 'dataset': {'type': 'synthetic', 'samples': len(X), 'features': len(FEATURE_NAMES)},
+        'warning': 'Benchmark ini memakai data sintetis untuk membandingkan pipeline, bukan bukti akurasi klinis.'
     }
 
 @app.get('/predictions', tags=['Machine Learning'])
@@ -844,28 +1173,67 @@ def get_prediction_detail(prediction_id: str, db: Session = Depends(get_db)):
 # -----------------------------------------------------------------------------
 # USER PROFILE
 # -----------------------------------------------------------------------------
+@app.post('/auth/register', status_code=status.HTTP_201_CREATED, tags=['Authentication'])
+def register_account(payload: RegisterRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    if '@' not in email or email.startswith('@') or email.endswith('@'):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail='Alamat email tidak valid.')
+    if db.query(AuthAccount).filter(AuthAccount.email == email).first():
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail='Email ini sudah terdaftar.')
+
+    profile = UserProfile(id=f'user-{uuid.uuid4().hex[:20]}', name=payload.name.strip())
+    account = AuthAccount(email=email, password_hash=hash_password(payload.password), profile_id=profile.id)
+    db.add(profile)
+    db.add(account)
+    db.flush()
+    token = create_session(db, account)
+    db.commit()
+    db.refresh(profile)
+    return {'accessToken': token, 'user': {**serialize_profile(profile), 'email': account.email}}
+
+
+@app.post('/auth/login', tags=['Authentication'])
+def login_account(payload: LoginRequest, db: Session = Depends(get_db)):
+    email = payload.email.strip().lower()
+    account = db.query(AuthAccount).filter(AuthAccount.email == email).first()
+    if not account or not verify_password(payload.password, account.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail='Email atau kata sandi salah.')
+    profile = db.query(UserProfile).filter(UserProfile.id == account.profile_id).first()
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail='Profil akun tidak ditemukan.')
+    token = create_session(db, account)
+    db.commit()
+    return {'accessToken': token, 'user': {**serialize_profile(profile), 'email': account.email}}
+
+
+@app.get('/auth/me', tags=['Authentication'])
+def get_current_user(account: AuthAccount = Depends(get_current_account), db: Session = Depends(get_db)):
+    profile = db.query(UserProfile).filter(UserProfile.id == account.profile_id).first()
+    if not profile:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='Profil akun tidak ditemukan.')
+    return {**serialize_profile(profile), 'email': account.email}
+
+
+@app.post('/auth/logout', status_code=status.HTTP_204_NO_CONTENT, tags=['Authentication'])
+def logout_account(authorization: Optional[str] = Header(None), db: Session = Depends(get_db)):
+    if authorization and authorization.lower().startswith('bearer '):
+        token_hash = hashlib.sha256(authorization[7:].strip().encode('utf-8')).hexdigest()
+        db.query(AuthSession).filter(AuthSession.token_hash == token_hash).delete()
+        db.commit()
+
+
 @app.get('/user/profile', tags=['User Profile'])
-def get_user_profile(user_id: str = 'user-001', db: Session = Depends(get_db)):
-    prof = db.query(UserProfile).filter(UserProfile.id == user_id).first()
+def get_user_profile(account: AuthAccount = Depends(get_current_account), db: Session = Depends(get_db)):
+    prof = db.query(UserProfile).filter(UserProfile.id == account.profile_id).first()
     if not prof:
         raise HTTPException(status_code=404, detail='User profile tidak ditemukan.')
-    created_at = prof.created_at.replace(tzinfo=timezone.utc) if prof.created_at.tzinfo is None else prof.created_at
-    return {
-        'id': prof.id,
-        'name': prof.name,
-        'age': prof.age,
-        'asthmaHistory': prof.asthma_history,
-        'smokingStatus': prof.smoking_status,
-        'outdoorExposure': prof.outdoor_exposure,
-        'createdAt': created_at.isoformat()
-    }
+    return {**serialize_profile(prof), 'email': account.email}
 
 @app.put('/user/profile', tags=['User Profile'])
-def update_user_profile(payload: UserProfileUpdate, user_id: str = 'user-001', db: Session = Depends(get_db)):
-    prof = db.query(UserProfile).filter(UserProfile.id == user_id).first()
+def update_user_profile(payload: UserProfileUpdate, account: AuthAccount = Depends(get_current_account), db: Session = Depends(get_db)):
+    prof = db.query(UserProfile).filter(UserProfile.id == account.profile_id).first()
     if not prof:
-        prof = UserProfile(id=user_id)
-        db.add(prof)
+        raise HTTPException(status_code=404, detail='User profile tidak ditemukan.')
 
     if payload.name is not None:
         prof.name = payload.name
@@ -881,15 +1249,7 @@ def update_user_profile(payload: UserProfileUpdate, user_id: str = 'user-001', d
     prof.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(prof)
-    return {
-        'id': prof.id,
-        'name': prof.name,
-        'age': prof.age,
-        'asthmaHistory': prof.asthma_history,
-        'smokingStatus': prof.smoking_status,
-        'outdoorExposure': prof.outdoor_exposure,
-        'updatedAt': prof.updated_at.isoformat()
-    }
+    return {**serialize_profile(prof), 'email': account.email, 'updatedAt': prof.updated_at.isoformat()}
 
 # -----------------------------------------------------------------------------
 # SYSTEM OVERVIEW STATUS
