@@ -11,6 +11,9 @@ import unittest
 from datetime import datetime, timezone
 import requests
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import env_loader  # noqa: F401  (muat DEVICE_AUTH_TOKEN dari backend/.env)
+
 BASE_URL = 'http://127.0.0.1:8000'
 AUTH_TOKEN = os.environ['DEVICE_AUTH_TOKEN']  # harus sama dengan token server yang sedang jalan
 DEVICE_ID = 'RSH-ESP32-001'

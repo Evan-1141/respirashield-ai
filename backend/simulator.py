@@ -12,6 +12,8 @@ import argparse
 from datetime import datetime, timezone
 import requests
 
+import env_loader  # noqa: F401  (muat DEVICE_AUTH_TOKEN dari backend/.env)
+
 DEFAULT_URL = 'http://127.0.0.1:8000/sensor/readings'
 DEFAULT_TOKEN = os.getenv('DEVICE_AUTH_TOKEN')
 DEFAULT_DEVICE = 'RSH-ESP32-001'

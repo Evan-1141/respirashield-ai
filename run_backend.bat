@@ -16,5 +16,9 @@ if not defined AUTH_SECRET (
   exit /b 1
 )
 echo Starting RespiraShield AI FastAPI Backend on http://127.0.0.1:8000 ...
-.\.venv\Scripts\uvicorn.exe main:app --reload --host 127.0.0.1 --port 8000
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+) else (
+  py -3 -m uvicorn main:app --reload --host 127.0.0.1 --port 8000
+)
 pause

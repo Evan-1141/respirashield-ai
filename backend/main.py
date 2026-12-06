@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import env_loader  # noqa: F401  (muat backend/.env sebelum modul lain membaca konfigurasi)
 from database.db import (
     init_db, get_db, Device, SensorReading, PredictionRecord, UserProfile, engine
 )
